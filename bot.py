@@ -23,6 +23,7 @@ HEADERS = {
 STREAM_HEADERS = dict(HEADERS, Accept="application/x-ndjson")
 ENGINE_PATH = os.environ.get("ENGINE_PATH", "/workspace/duckstein/stockfish/stockfish-ubuntu-x86-64-avx2")
 MOVE_TIME = float(os.environ.get("MOVE_TIME", "1.2"))
+THINK_TIMEOUT = float(os.environ.get("THINK_TIMEOUT", "20"))
 ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "0"))
 
 QUACKS_OPEN = [
@@ -209,9 +210,9 @@ class Game(threading.Thread):
             if path and os.path.exists(path):
                 self.engine = chess.engine.SimpleEngine.popen_uci(path)
                 try:
-                    self.engine.configure({"Threads": 1, "Hash": 4, "Use NNUE": False})
+                    self.engine.configure({"Threads": 1, "Hash": 1, "Use NNUE": False})
                 except Exception:
-                    self.engine.configure({"Threads": 1, "Hash": 4})
+                    self.engine.configure({"Threads": 1, "Hash": 1})
                 _self_test = self.engine.analyse(chess.Board(), chess.engine.Limit(depth=6))
                 print(f"[bot] local engine up: {path} selftest={_self_test['score'].pov(chess.WHITE)}", flush=True)
         except Exception as e:  # noqa: BLE001
@@ -219,13 +220,30 @@ class Game(threading.Thread):
             self.engine = None
 
     def think(self, board):
+        if self.engine is None:
+            self.start_engine()
         if self.engine is not None:
-            try:
-                info = self.engine.analyse(board, chess.engine.Limit(time=MOVE_TIME))
+            eng = self.engine
+            box = {}
+
+            def _search():
+                try:
+                    box["info"] = eng.analyse(board, chess.engine.Limit(time=MOVE_TIME))
+                except Exception as e:  # noqa: BLE001
+                    box["err"] = e
+
+            th = threading.Thread(target=_search, daemon=True)
+            th.start()
+            th.join(THINK_TIMEOUT)
+            if "info" in box:
+                info = box["info"]
                 return info["pv"][0], info, info["score"].pov(board.turn)
-            except Exception as e:  # noqa: BLE001
-                print(f"[warn] engine think failed, cloud-eval fallback: {e}", flush=True)
-                self.engine = None
+            print(f"[warn] engine stalled >{THINK_TIMEOUT}s, killing it and using cloud-eval", flush=True)
+            try:
+                eng.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.engine = None
         return cloud_move(board), None, None
 
     # --- chat -------------------------------------------------------------
@@ -287,6 +305,13 @@ class Game(threading.Thread):
         if status != "started":
             if status in ("resign", "mate", "outoftime", "draw", "stalemate", "timeout", "aborted"):
                 say(self.game_id, random.choice(QUACKS_LOSE) if status in ("resign", "mate", "outoftime", "timeout") else "Draw. Fair enough.")
+            if self.engine is not None:
+                try:
+                    self.engine.quit()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.engine = None
+                print(f"[bot] engine released for {self.game_id}", flush=True)
             return
 
         if first:
