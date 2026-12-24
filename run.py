@@ -1,16 +1,244 @@
-import os, tarfile, urllib.request
+import json, os, threading, time
+import requests
 
-SF = "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar"
+HERE = os.path.dirname(os.path.abspath(__file__))
 
-if not os.path.exists("/tmp/stockfish"):
-    urllib.request.urlretrieve(SF, "/tmp/sf.tar")
-    with tarfile.open("/tmp/sf.tar") as t:
-        t.extractall("/tmp/sfx")
-    for root, _dirs, files in os.walk("/tmp/sfx"):
-        for f in files:
-            if f.startswith("stockfish-ubuntu"):
-                os.replace(os.path.join(root, f), "/tmp/stockfish")
-                os.chmod("/tmp/stockfish", 0o755)
+# The host panel keeps its environment variables in a .env file next to this
+# script rather than in the process environment, so load it first.
+try:
+    with open(os.path.join(HERE, ".env")) as _f:
+        for _line in _f:
+            _line = _line.strip()
+            if not _line or _line.startswith("#") or "=" not in _line:
+                continue
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+except FileNotFoundError:
+    pass
 
-os.environ["ENGINE_PATH"] = "/tmp/stockfish"
-exec(open("bot.py").read(), {"__name__": "__main__"})
+os.environ.setdefault("ENGINE_PATH", "/tmp/stockfish")
+print("[run] token present:", bool(os.environ.get("LICHESS_TOKEN")), flush=True)
+print("[run] engine:", os.environ.get("ENGINE_PATH"), os.path.exists(os.environ["ENGINE_PATH"]), flush=True)
+
+ENGINE_OK = False
+try:
+    import subprocess, tarfile, urllib.request
+    if not os.path.exists("/tmp/stockfish"):
+        urllib.request.urlretrieve(
+            "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar",
+            "/tmp/sf.tar",
+        )
+        with tarfile.open("/tmp/sf.tar") as t:
+            t.extractall("/tmp/sfx")
+        for root, _dirs, files in os.walk("/tmp/sfx"):
+            for f in files:
+                if f.startswith("stockfish-ubuntu"):
+                    os.replace(os.path.join(root, f), "/tmp/stockfish")
+                    os.chmod("/tmp/stockfish", 0o755)
+    os.environ["ENGINE_PATH"] = "/tmp/stockfish"
+    _o = subprocess.run(["/tmp/stockfish"], input="uci\nquit\n", capture_output=True, text=True, timeout=60)
+    ENGINE_OK = _o.returncode == 0
+    print("[diag] stockfish probe rc:", _o.returncode, _o.stdout.splitlines()[:1], flush=True)
+except Exception as _e:
+    print("[diag] stockfish probe failed:", _e, flush=True)
+
+_bot_thread = threading.Thread(
+    target=lambda: exec(open(os.path.join(HERE, "bot.py")).read(), {"__name__": "__main__"}),
+    daemon=True,
+)
+_bot_thread.start()
+time.sleep(12)
+
+TOKEN = os.environ["LICHESS_TOKEN"]
+BASE = "https://lichess.org"
+HEAD = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json"}
+ND = {"Authorization": "Bearer " + TOKEN, "Accept": "application/x-ndjson"}
+LOG = os.path.join(HERE, "matchlog.txt")
+STATE = os.path.join(HERE, "autoplay_state.json")
+ME = "itsduckstein"
+
+OPPONENTS = [
+    "RaspFish", "ResoluteBot", "ToromBot", "AllieTheChessBot", "Lynx_BOT",
+    "Fairy-Stockfish", "EmptikBot", "Zahak", "WandererBot", "Humaia",
+    "Boris-Trapsky", "LeelaRogue",
+]
+LIMIT, INC = 180, 0          # 3+0
+MAX_PER_DAY = 90             # stay under Lichess's 100/day/pair cap
+THINK = os.environ.get("MOVE_TIME", "1.2")
+
+
+def log(line):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    text = f"[{stamp}] {line}"
+    print(text, flush=True)
+    try:
+        with open(LOG, "a") as f:
+            f.write(text + "\n")
+    except Exception:
+        pass
+
+
+def today():
+    return time.strftime("%Y-%m-%d")
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            s = json.load(f)
+    except Exception:
+        s = {}
+    if s.get("date") != today():
+        s = {"date": today(), "sent": {}, "seen": [], "wins": 0, "losses": 0, "draws": 0}
+    return s
+
+
+def save_state(s):
+    try:
+        with open(STATE, "w") as f:
+            json.dump(s, f)
+    except Exception:
+        pass
+
+
+_ignored = set()
+
+
+def playing():
+    try:
+        r = requests.get(BASE + "/api/account/playing", headers=HEAD, timeout=20).json()
+        return [g for g in r.get("nowPlaying", []) if g.get("gameId") not in _ignored]
+    except Exception as e:
+        log(f"[auto] playing err {e}")
+        return []
+
+
+def my_rating():
+    try:
+        me = requests.get(BASE + "/api/account", headers=HEAD, timeout=20).json()
+        perfs = me.get("perfs", {})
+        return {k: (v.get("rating"), v.get("games")) for k, v in perfs.items() if v.get("games")}
+    except Exception as e:
+        log(f"[auto] account err {e}")
+        return {}
+
+
+def collect_results(state):
+    try:
+        r = requests.get(
+            BASE + f"/api/games/user/{ME}?max=10&rated=true&moves=false&clocks=false",
+            headers=ND, timeout=25,
+        )
+        for raw in r.text.splitlines():
+            if not raw.strip():
+                continue
+            g = json.loads(raw)
+            gid = g.get("id")
+            if gid in state["seen"]:
+                continue
+            state["seen"].append(gid)
+            players = g.get("players", {})
+            white = (players.get("white") or {}).get("user", {}).get("name", "?")
+            black = (players.get("black") or {}).get("user", {}).get("name", "?")
+            me_white = white.lower() == ME
+            opp = black if me_white else white
+            winner = g.get("winner")
+            if not winner:
+                res = "draw"
+                state["draws"] += 1
+            elif (winner == "white") == me_white:
+                res = "win"
+                state["wins"] += 1
+            else:
+                res = "loss"
+                state["losses"] += 1
+            diff = (players.get("white" if me_white else "black") or {}).get("ratingDiff")
+            log(f"[game] {gid} vs {opp} {'white' if me_white else 'black'} {res} {g.get('status')} ratingDiff={diff}")
+        state["seen"] = state["seen"][-200:]
+    except Exception as e:
+        log(f"[auto] results err {e}")
+    return state
+
+
+def hourly():
+    perfs = my_rating()
+    bits = " ".join(f"{k}={v[0]}({v[1]})" for k, v in sorted(perfs.items()))
+    log(f"[rating] {bits}")
+
+
+_seen_gid = {}
+
+
+def main():
+    global _seen_gid
+    log(f"[auto] matchmaker start think={THINK}s clock={LIMIT}+{INC}")
+    hourly()
+    last_hour = time.time()
+    while True:
+        try:
+            if not _bot_thread.is_alive():
+                log("[auto] bot thread died -> exit for restart")
+                os._exit(1)
+            state = load_state()
+            state = collect_results(state)
+            save_state(state)
+            if time.time() - last_hour > 3600:
+                hourly()
+                last_hour = time.time()
+            now_playing = playing()
+            if now_playing:
+                gid = (now_playing[0] or {}).get("gameId")
+                if gid not in _seen_gid:
+                    _seen_gid = {gid: time.time()}
+                elif time.time() - _seen_gid[gid] > 150:
+                    _ignored.add(gid)
+                    log(f"[auto] game {gid} stuck >150s, resigning and ignoring")
+                    try:
+                        requests.post(BASE + f"/api/bot/game/{gid}/resign", headers=HEAD, timeout=20)
+                    except Exception as e:
+                        log(f"[auto] resign err {e}")
+                    _seen_gid = {}
+                time.sleep(15)
+                continue
+            _seen_gid = {}
+            total = sum(state["sent"].values())
+            if total >= MAX_PER_DAY * len(OPPONENTS):
+                log("[auto] daily budget done, sleeping")
+                time.sleep(600)
+                continue
+            pool = [o for o in OPPONENTS if state["sent"].get(o, 0) < MAX_PER_DAY]
+            if not pool:
+                log("[auto] every opponent at cap, sleeping")
+                time.sleep(600)
+                continue
+            target = min(pool, key=lambda o: state["sent"].get(o, 0))
+            payload = {"rated": True, "clock": {"limit": LIMIT, "increment": INC},
+                       "color": "random", "variant": "standard"}
+            r = requests.post(BASE + f"/api/challenge/{target}", headers=HEAD, json=payload, timeout=25)
+            log(f"[auto] challenge {target} -> {r.status_code} {r.text[:120]}")
+            if r.status_code in (200, 201):
+                state["sent"][target] = state["sent"].get(target, 0) + 1
+                save_state(state)
+                for _ in range(12):
+                    time.sleep(4)
+                    if playing():
+                        break
+                else:
+                    log(f"[auto] {target} did not start; trying next")
+            else:
+                state["sent"][target] = MAX_PER_DAY
+                save_state(state)
+                time.sleep(10)
+        except Exception as e:
+            log(f"[auto] loop err {e}")
+            time.sleep(20)
+
+
+if ENGINE_OK:
+    main()
+else:
+    print("[auto] engine probe failed -> matchmaking disabled to protect rating", flush=True)
+    while True:
+        time.sleep(60)
+        if not _bot_thread.is_alive():
+            os._exit(1)
