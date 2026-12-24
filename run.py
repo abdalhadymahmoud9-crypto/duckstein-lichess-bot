@@ -1,4 +1,4 @@
-import json, os, threading, time
+import json, os, random, threading, time
 import requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -216,13 +216,30 @@ def main():
                 time.sleep(600)
                 continue
             try:
-                _st = requests.get(BASE + "/api/users/status?ids=" + ",".join(OPPONENTS), headers=HEAD, timeout=15).json()
-                _free = {x.get("id", "").lower() for x in _st if x.get("online") and not x.get("playing")}
-                _online = {x.get("id", "").lower() for x in _st if x.get("online")}
+                _r = requests.get(BASE + "/api/bot/online", headers={"Accept": "application/x-ndjson"}, timeout=20)
+                _bots = []
+                for _l in _r.text.strip().split("\n"):
+                    if not _l.strip():
+                        continue
+                    try:
+                        _j = json.loads(_l)
+                        _n = _j.get("username") or _j.get("id")
+                        if _n and _n.lower() != ME.lower():
+                            _bots.append(_n)
+                    except Exception:
+                        pass
             except Exception:
-                _free, _online = set(), set()
+                _bots = []
+            _low = {o.lower() for o in OPPONENTS}
+            _extra = [b for b in _bots if b.lower() not in _low]
             pool = [o for o in OPPONENTS if state["sent"].get(o, 0) < MAX_PER_DAY]
-            pool = [o for o in pool if o.lower() in _free] or [o for o in pool if o.lower() in _online] or pool
+            if not pool:
+                random.shuffle(_extra)
+                pool = [b for b in _extra if state["sent"].get(b, 0) < 2]
+            if not pool:
+                log("[auto] no opponent with capacity, sleeping")
+                time.sleep(300)
+                continue
             if not pool:
                 log("[auto] every opponent at cap, sleeping")
                 time.sleep(600)
