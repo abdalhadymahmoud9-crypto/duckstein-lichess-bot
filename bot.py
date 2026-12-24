@@ -209,9 +209,9 @@ class Game(threading.Thread):
             if path and os.path.exists(path):
                 self.engine = chess.engine.SimpleEngine.popen_uci(path)
                 try:
-                    self.engine.configure({"Threads": 1, "Hash": 8, "Use NNUE": False})
+                    self.engine.configure({"Threads": 1, "Hash": 4, "Use NNUE": False})
                 except Exception:
-                    self.engine.configure({"Threads": 1, "Hash": 8})
+                    self.engine.configure({"Threads": 1, "Hash": 4})
                 _self_test = self.engine.analyse(chess.Board(), chess.engine.Limit(depth=6))
                 print(f"[bot] local engine up: {path} selftest={_self_test['score'].pov(chess.WHITE)}", flush=True)
         except Exception as e:  # noqa: BLE001
