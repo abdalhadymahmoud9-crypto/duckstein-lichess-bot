@@ -62,8 +62,8 @@ TOKEN = os.environ["LICHESS_TOKEN"]
 BASE = "https://lichess.org"
 HEAD = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json"}
 ND = {"Authorization": "Bearer " + TOKEN, "Accept": "application/x-ndjson"}
-LOG = os.path.join(HERE, "matchlog.txt")
-STATE = os.path.join(HERE, "autoplay_state.json")
+LOG = "/tmp/matchlog.txt"
+STATE = "/tmp/autoplay_state.json"
 ME = "itsduckstein"
 
 OPPONENTS = [
@@ -215,7 +215,14 @@ def main():
                 log("[auto] daily budget done, sleeping")
                 time.sleep(600)
                 continue
+            try:
+                _st = requests.get(BASE + "/api/users/status?ids=" + ",".join(OPPONENTS), headers=HEAD, timeout=15).json()
+                _free = {x.get("id", "").lower() for x in _st if x.get("online") and not x.get("playing")}
+                _online = {x.get("id", "").lower() for x in _st if x.get("online")}
+            except Exception:
+                _free, _online = set(), set()
             pool = [o for o in OPPONENTS if state["sent"].get(o, 0) < MAX_PER_DAY]
+            pool = [o for o in pool if o.lower() in _free] or [o for o in pool if o.lower() in _online] or pool
             if not pool:
                 log("[auto] every opponent at cap, sleeping")
                 time.sleep(600)
@@ -234,6 +241,8 @@ def main():
                         break
                 else:
                     log(f"[auto] {target} did not start; trying next")
+                    state["sent"][target] = state["sent"].get(target, 0) + 8
+                    save_state(state)
             else:
                 state["sent"][target] = MAX_PER_DAY
                 save_state(state)
