@@ -47,6 +47,83 @@ PIECE_NAMES = {
 }
 
 
+SF_URL = "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar"
+
+
+def ensure_stockfish(dest="/tmp/stockfish"):
+    """Download Stockfish once on a host that does not ship the binary."""
+    if os.path.exists(dest):
+        return dest
+    import tarfile
+    tar_path = "/tmp/sf.tar"
+    print("[bot] downloading stockfish", flush=True)
+    with requests.get(SF_URL, stream=True, timeout=300) as r:
+        with open(tar_path, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                f.write(chunk)
+    with tarfile.open(tar_path) as t:
+        t.extractall("/tmp/sfx")
+    for root, _dirs, files in os.walk("/tmp/sfx"):
+        for fn in files:
+            if fn.startswith("stockfish-ubuntu"):
+                src = os.path.join(root, fn)
+                os.replace(src, dest)
+                os.chmod(dest, 0o755)
+                return dest
+    raise RuntimeError("stockfish binary not found in archive")
+
+
+
+CE_CACHE = {}
+CE_LAST = [0.0]
+
+
+def cloud_move(board):
+    """Best move from Lichess Cloud Eval (Stockfish on Lichess servers).
+
+    The free host has no RAM for a local engine, so every move is looked up
+    on Lichess's own cloud evaluation service, with a small fallback for
+    positions they have not analysed yet.
+    """
+    fen = board.fen()
+    uci = CE_CACHE.get(fen)
+    if uci:
+        try:
+            m = chess.Move.from_uci(uci)
+            if m in board.legal_moves:
+                return m
+        except Exception:
+            pass
+    gap = time.time() - CE_LAST[0]
+    if gap < 0.6:
+        time.sleep(0.6 - gap)
+    uci = None
+    try:
+        r = requests.get(BASE + "/api/cloud-eval", headers=HEADERS,
+                         params={"fen": fen, "multiPv": 1}, timeout=20)
+        CE_LAST[0] = time.time()
+        if r.status_code == 200:
+            pvs = (r.json() or {}).get("pvs") or []
+            if pvs:
+                moves = (pvs[0].get("moves") or "").split()
+                if moves:
+                    uci = moves[0]
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] cloud-eval: {e}", flush=True)
+    CE_CACHE[fen] = uci
+    if uci:
+        try:
+            m = chess.Move.from_uci(uci)
+            if m in board.legal_moves:
+                return m
+        except Exception:
+            pass
+    for m in board.legal_moves:
+        if board.is_capture(m) or board.gives_check(m):
+            return m
+    return random.choice(list(board.legal_moves))
+
+
 def post(path, data=None):
     try:
         r = requests.post(BASE + path, headers=HEADERS, json=data or {}, timeout=20)
@@ -97,7 +174,11 @@ def explain(board, move, info, my_turn_eval, ply):
     # what the engine thinks this does for me
     pv = []
     if info:
-        pv = [board.san(m) for m in info.get("pv", [])[:3] if m in board.legal_moves]
+        pv = [board.san(m) for m in info.get("pv", [])[:4] if m in board.legal_moves]
+        if pv and pv[0] == san:
+            pv = pv[1:3]
+        else:
+            pv = pv[:2]
     if pv:
         bits.append("plan: " + " then ".join(pv))
 
@@ -120,18 +201,28 @@ class Game(threading.Thread):
 
     # --- engine -----------------------------------------------------------
     def start_engine(self):
-        self.engine = chess.engine.SimpleEngine.popen_uci(self.engine_path)
-        self.engine.configure({"Threads": 1, "Hash": 64})
+        # Use the local Stockfish if the host has room for it; otherwise fall
+        # back to Lichess Cloud Eval, which needs no local memory.
+        self.engine = None
+        path = os.environ.get("ENGINE_PATH") or self.engine_path
+        try:
+            if path and os.path.exists(path):
+                self.engine = chess.engine.SimpleEngine.popen_uci(path)
+                self.engine.configure({"Threads": 1, "Hash": 8, "Use NNUE": False})
+                print(f"[bot] local engine up: {path}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] local engine unavailable, using cloud-eval: {e}", flush=True)
+            self.engine = None
 
     def think(self, board):
-        if ENGINE_DEPTH:
-            limit = chess.engine.Limit(depth=ENGINE_DEPTH)
-        else:
-            limit = chess.engine.Limit(time=MOVE_TIME)
-        info = self.engine.analyse(board, limit)
-        move = info["pv"][0]
-        score = info["score"].pov(board.turn)
-        return move, info, score
+        if self.engine is not None:
+            try:
+                info = self.engine.analyse(board, chess.engine.Limit(time=MOVE_TIME))
+                return info["pv"][0], info, info["score"].pov(board.turn)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] engine think failed, cloud-eval fallback: {e}", flush=True)
+                self.engine = None
+        return cloud_move(board), None, None
 
     # --- chat -------------------------------------------------------------
     def maybe_say(self, text, force=False):
