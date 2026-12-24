@@ -22,23 +22,32 @@ print("[run] engine:", os.environ.get("ENGINE_PATH"), os.path.exists(os.environ[
 
 ENGINE_OK = False
 try:
-    import subprocess, tarfile, urllib.request
+    import subprocess, tarfile
     if not os.path.exists("/tmp/stockfish"):
-        urllib.request.urlretrieve(
-            "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar",
-            "/tmp/sf.tar",
-        )
-        with tarfile.open("/tmp/sf.tar") as t:
-            t.extractall("/tmp/sfx")
-        for root, _dirs, files in os.walk("/tmp/sfx"):
-            for f in files:
-                if f.startswith("stockfish-ubuntu"):
-                    os.replace(os.path.join(root, f), "/tmp/stockfish")
-                    os.chmod("/tmp/stockfish", 0o755)
+        _url = "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar"
+        print("[diag] streaming engine download (no temp files)", flush=True)
+        with requests.get(_url, stream=True, timeout=300) as _resp:
+            with tarfile.open(fileobj=_resp.raw, mode="r|") as _t:
+                for _m in _t:
+                    if _m.isfile() and os.path.basename(_m.name).startswith("stockfish-ubuntu"):
+                        _src = _t.extractfile(_m)
+                        with open("/tmp/stockfish", "wb") as _out:
+                            while True:
+                                _chunk = _src.read(1 << 20)
+                                if not _chunk:
+                                    break
+                                _out.write(_chunk)
+                        os.chmod("/tmp/stockfish", 0o755)
+                        break
     os.environ["ENGINE_PATH"] = "/tmp/stockfish"
-    _o = subprocess.run(["/tmp/stockfish"], input="uci\nquit\n", capture_output=True, text=True, timeout=60)
-    ENGINE_OK = _o.returncode == 0
-    print("[diag] stockfish probe rc:", _o.returncode, _o.stdout.splitlines()[:1], flush=True)
+    _probes = []
+    for _i in range(2):
+        _o = subprocess.run(["/tmp/stockfish"], input="uci\nquit\n", capture_output=True, text=True, timeout=60)
+        _probes.append(_o.returncode)
+        print("[diag] stockfish probe", _i + 1, "rc:", _o.returncode, _o.stdout.splitlines()[:1], flush=True)
+        time.sleep(2)
+    ENGINE_OK = _probes == [0, 0]
+    print("[diag] engine ok (2 consecutive probes):", ENGINE_OK, flush=True)
 except Exception as _e:
     print("[diag] stockfish probe failed:", _e, flush=True)
 
@@ -62,7 +71,7 @@ OPPONENTS = [
     "Fairy-Stockfish", "EmptikBot", "Zahak", "WandererBot", "Humaia",
     "Boris-Trapsky", "LeelaRogue",
 ]
-LIMIT, INC = 300, 0          # 3+0
+LIMIT, INC = 300, 0          # 5+0 (bots accept 300+0)
 MAX_PER_DAY = 90             # stay under Lichess's 100/day/pair cap
 THINK = os.environ.get("MOVE_TIME", "1.2")
 
