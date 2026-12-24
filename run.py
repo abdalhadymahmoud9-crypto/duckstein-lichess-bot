@@ -24,21 +24,32 @@ ENGINE_OK = False
 try:
     import subprocess, tarfile
     if not os.path.exists("/tmp/stockfish"):
-        _url = "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar"
+        _urls = [
+            "https://github.com/official-stockfish/Stockfish/releases/download/sf_15.1/stockfish-ubuntu-x86-64-avx2.tar",
+            "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar",
+        ]
         print("[diag] streaming engine download (no temp files)", flush=True)
-        with requests.get(_url, stream=True, timeout=300) as _resp:
-            with tarfile.open(fileobj=_resp.raw, mode="r|") as _t:
-                for _m in _t:
-                    if _m.isfile() and os.path.basename(_m.name).startswith("stockfish-ubuntu"):
-                        _src = _t.extractfile(_m)
-                        with open("/tmp/stockfish", "wb") as _out:
-                            while True:
-                                _chunk = _src.read(1 << 20)
-                                if not _chunk:
-                                    break
-                                _out.write(_chunk)
-                        os.chmod("/tmp/stockfish", 0o755)
-                        break
+        for _url in _urls:
+            try:
+                with requests.get(_url, stream=True, timeout=300) as _resp:
+                    _resp.raise_for_status()
+                    with tarfile.open(fileobj=_resp.raw, mode="r|") as _t:
+                        for _m in _t:
+                            if _m.isfile() and os.path.basename(_m.name).startswith("stockfish-ubuntu"):
+                                _src = _t.extractfile(_m)
+                                with open("/tmp/stockfish", "wb") as _out:
+                                    while True:
+                                        _chunk = _src.read(1 << 20)
+                                        if not _chunk:
+                                            break
+                                        _out.write(_chunk)
+                                os.chmod("/tmp/stockfish", 0o755)
+                                break
+                if os.path.exists("/tmp/stockfish"):
+                    print("[diag] engine fetched:", _url.rsplit("/", 2)[-2], flush=True)
+                    break
+            except Exception as _de:
+                print("[diag] download failed:", _de, flush=True)
     os.environ["ENGINE_PATH"] = "/tmp/stockfish"
     _probes = []
     for _i in range(2):
