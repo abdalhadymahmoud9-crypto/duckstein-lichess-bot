@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Duckstein — a Lichess bot that plays with Stockfish and narrates its moves.
+
+Connects to the Lichess Bot API, accepts challenges, plays with a real engine,
+and talks in the game chat in the duck's voice while it plays.
+"""
+import json
+import os
+import random
+import threading
+import time
+
+import chess
+import chess.engine
+import requests
+
+TOKEN = os.environ["LICHESS_TOKEN"]
+BASE = "https://lichess.org"
+HEADERS = {
+    "Authorization": f"Bearer {TOKEN}",
+    "User-Agent": "DucksteinBot/1.0 (https://lichess.org/@/itsduckstein)",
+}
+STREAM_HEADERS = dict(HEADERS, Accept="application/x-ndjson")
+ENGINE_PATH = os.environ.get("ENGINE_PATH", "/workspace/duckstein/stockfish/stockfish-ubuntu-x86-64-avx2")
+MOVE_TIME = float(os.environ.get("MOVE_TIME", "1.2"))
+ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "0"))
+
+QUACKS_OPEN = [
+    "Duckstein online. I'll say why I move while I move. Watch the board, not me.",
+    "Quack. I'm a duck, I'm a bot, and I'm going to explain every move. Try to keep up.",
+    "Hello human. I play with an engine and I'll narrate it. No secrets, no cheating, just a duck.",
+]
+
+QUACKS_LOSE = [
+    "Good game. My duck brain ran out of ideas there.",
+    "You got me. Quack of respect.",
+    "Well played. I'll be back with sharper feathers.",
+]
+
+PIECE_NAMES = {
+    chess.PAWN: "pawn",
+    chess.KNIGHT: "knight",
+    chess.BISHOP: "bishop",
+    chess.ROOK: "rook",
+    chess.QUEEN: "queen",
+    chess.KING: "king",
+}
+
+
+def post(path, data=None):
+    try:
+        r = requests.post(BASE + path, headers=HEADERS, json=data or {}, timeout=20)
+        if r.status_code >= 400:
+            print(f"[warn] POST {path} -> {r.status_code} {r.text[:120]}", flush=True)
+        return r
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] POST {path} failed: {e}", flush=True)
+        return None
+
+
+def say(game_id, text, room="player"):
+    post(f"/api/bot/game/{game_id}/chat", {"room": room, "text": text[:400]})
+
+
+def eval_word(cp):
+    """Turn a centipawn score into something a person reads quickly."""
+    if cp is None:
+        return "unclear"
+    p = cp / 100.0
+    if abs(p) < 0.4:
+        return "about level"
+    return f"{'+' if p > 0 else ''}{p:.1f}"
+
+
+def explain(board, move, info, my_turn_eval, ply):
+    """One short duck-voiced line about the move just played."""
+    san = board.san(move)
+    bits = []
+    if board.is_castling(move):
+        bits.append(f"{san} — king tucked away, I don't like surprise attacks")
+    elif board.is_en_passant(move):
+        bits.append(f"{san} — sneaky pawn grab, that one was free")
+    elif board.is_capture(move):
+        victim = board.piece_at(move.to_square)
+        if victim is None:  # en passant handled above
+            victim = board.piece_at(move.to_square)
+        name = PIECE_NAMES.get(victim.piece_type, "piece") if victim else "piece"
+        bits.append(f"{san} — took your {name}, thanks for the gift")
+    elif move.promotion:
+        bits.append(f"{san} — that pawn just became a {PIECE_NAMES.get(move.promotion, 'piece')}. Quack.")
+    else:
+        bits.append(f"{san}")
+
+    if board.gives_check(move):
+        bits.append("check, your king looks nervous")
+
+    # what the engine thinks this does for me
+    pv = []
+    if info:
+        pv = [board.san(m) for m in info.get("pv", [])[:3] if m in board.legal_moves]
+    if pv:
+        bits.append("plan: " + " then ".join(pv))
+
+    if my_turn_eval is not None:
+        bits.append(f"I think it's {eval_word(my_turn_eval)} for me")
+    return ", ".join(bits) + "."
+
+
+class Game(threading.Thread):
+    def __init__(self, game_id, engine_path):
+        super().__init__(daemon=True)
+        self.game_id = game_id
+        self.engine_path = engine_path
+        self.state = None
+        self.my_color = None
+        self.board = chess.Board()
+        self.ply = 0
+        self.last_talk_ply = -10
+        self.engine = None
+
+    # --- engine -----------------------------------------------------------
+    def start_engine(self):
+        self.engine = chess.engine.SimpleEngine.popen_uci(self.engine_path)
+        self.engine.configure({"Threads": 1, "Hash": 64})
+
+    def think(self, board):
+        if ENGINE_DEPTH:
+            limit = chess.engine.Limit(depth=ENGINE_DEPTH)
+        else:
+            limit = chess.engine.Limit(time=MOVE_TIME)
+        info = self.engine.analyse(board, limit)
+        move = info["pv"][0]
+        score = info["score"].pov(board.turn)
+        return move, info, score
+
+    # --- chat -------------------------------------------------------------
+    def maybe_say(self, text, force=False):
+        if force or self.ply - self.last_talk_ply >= 2:
+            say(self.game_id, text)
+            self.last_talk_ply = self.ply
+
+    # --- main loop --------------------------------------------------------
+    def run(self):
+        try:
+            self.start_engine()
+        except Exception as e:  # noqa: BLE001
+            print(f"[err] engine start: {e}", flush=True)
+            return
+        url = f"{BASE}/api/bot/game/stream/{self.game_id}"
+        try:
+            with requests.get(url, headers=STREAM_HEADERS, stream=True, timeout=120) as r:
+                for raw in r.iter_lines():
+                    if not raw:
+                        continue
+                    ev = json.loads(raw)
+                    t = ev.get("type")
+                    if t == "gameFull":
+                        self.initial_fen = ev.get("initialFen") or chess.STARTING_FEN
+                        self.my_color = ev["white"]["id"].lower() == "itsduckstein"
+                        self.state = ev["state"]
+                        self.on_state(first=True)
+                    elif t == "gameState":
+                        self.state = ev
+                        self.on_state()
+                    elif t == "chatLine":
+                        pass
+        except Exception as e:  # noqa: BLE001
+            print(f"[err] game {self.game_id}: {e}", flush=True)
+        finally:
+            if self.engine:
+                try:
+                    self.engine.quit()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def on_state(self, first=False):
+        st = self.state
+        if not st:
+            return
+        status = st.get("status")
+        fen = st.get("fen")
+        if fen and fen not in ("startpos", "start"):
+            self.board = chess.Board(fen)
+        else:
+            base = getattr(self, "initial_fen", None) or chess.STARTING_FEN
+            if base in ("startpos", "start"): base = chess.STARTING_FEN
+            self.board = chess.Board(base)
+            for mv in (st.get("moves") or "").split():
+                self.board.push_uci(mv)
+        self.ply = st.get("moves", "").count(" ") + (1 if st.get("moves") else 0)
+
+        if status != "started":
+            if status in ("resign", "mate", "outoftime", "draw", "stalemate", "timeout", "aborted"):
+                say(self.game_id, random.choice(QUACKS_LOSE) if status in ("resign", "mate", "outoftime", "timeout") else "Draw. Fair enough.")
+            return
+
+        if first:
+            say(self.game_id, random.choice(QUACKS_OPEN))
+
+        if self.board.turn != self.my_color:
+            return
+
+        if getattr(self, "_moving", False):
+            return
+        self._moving = True
+        try:
+            move, info, score = self.think(self.board)
+            san_board = self.board.copy()
+            cp = score.score() if score else None
+            line = explain(san_board, move, info, cp, self.ply)
+            r = post(f"/api/bot/game/{self.game_id}/move/{move.uci()}")
+            if r is not None and r.status_code == 200:
+                self.maybe_say(line, force=(self.ply < 2))
+            else:
+                print(f"[warn] move rejected {move.uci()}", flush=True)
+        finally:
+            self._moving = False
+
+
+class Bot:
+    def __init__(self):
+        self.engine_path = ENGINE_PATH
+        self.games = {}
+
+    def accept(self, ch):
+        if ch.get("direction") == "out":
+            return
+        if (ch.get("challenger") or {}).get("id", "").lower() == "itsduckstein":
+            return
+        vid = ch.get("id")
+        speed = (ch.get("speed") or "").lower()
+        if speed in ("ultrabullet",):
+            return
+        tc = ch.get("timeControl") or {}
+        limit = tc.get("limit") or 0
+        if limit and limit > 900:
+            return
+        post(f"/api/challenge/{vid}/accept")
+
+    def resume(self):
+        try:
+            r = requests.get(f"{BASE}/api/account/playing", headers=HEADERS, timeout=20).json()
+            for g in r.get("nowPlaying", []):
+                gid = g["gameId"]
+                if gid not in self.games:
+                    print(f"[bot] resuming {gid}", flush=True)
+                    g_ = Game(gid, self.engine_path)
+                    self.games[gid] = g_
+                    g_.start()
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] resume: {e}", flush=True)
+
+    def run(self):
+        self.resume()
+        while True:
+            try:
+                with requests.get(f"{BASE}/api/stream/event", headers=STREAM_HEADERS, stream=True, timeout=120) as r:
+                    for raw in r.iter_lines():
+                        if not raw:
+                            continue
+                        ev = json.loads(raw)
+                        t = ev.get("type")
+                        if t == "challenge":
+                            self.accept(ev["challenge"])
+                        elif t == "gameStart":
+                            gid = ev["game"]["id"]
+                            if gid not in self.games:
+                                g = Game(gid, self.engine_path)
+                                self.games[gid] = g
+                                g.start()
+                        elif t == "gameFinish":
+                            self.games.pop(ev["game"]["id"], None)
+            except Exception as e:  # noqa: BLE001
+                print(f"[err] event stream: {e}", flush=True)
+                time.sleep(5)
+
+
+def health_server():
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"quack")
+
+        def log_message(self, *a):
+            pass
+
+    port = int(os.environ.get("PORT", "8080"))
+    HTTPServer(("0.0.0.0", port), H).serve_forever()
+
+
+if __name__ == "__main__":
+    if os.environ.get("PORT") or os.environ.get("HEALTH_PORT"):
+        threading.Thread(target=health_server, daemon=True).start()
+    me = requests.get(f"{BASE}/api/account", headers=HEADERS, timeout=20).json()
+    print(f"[bot] logged in as {me['username']} title={me.get('title')}", flush=True)
+    Bot().run()
