@@ -233,9 +233,8 @@ def main():
             _low = {o.lower() for o in OPPONENTS}
             _extra = [b for b in _bots if b.lower() not in _low]
             pool = [o for o in OPPONENTS if state["sent"].get(o, 0) < MAX_PER_DAY]
-            if not pool:
-                random.shuffle(_extra)
-                pool = [b for b in _extra if state["sent"].get(b, 0) < 2]
+            random.shuffle(_extra)
+            pool += [b for b in _extra if state["sent"].get(b, 0) < 2]
             if not pool:
                 log("[auto] no opponent with capacity, sleeping")
                 time.sleep(300)
