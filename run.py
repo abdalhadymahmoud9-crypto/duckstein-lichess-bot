@@ -25,7 +25,7 @@ try:
     import subprocess, tarfile
     if not os.path.exists("/tmp/stockfish"):
         _urls = [
-            "https://github.com/official-stockfish/Stockfish/releases/download/sf_15.1/stockfish-ubuntu-x86-64-avx2.tar",
+            "https://github.com/official-stockfish/Stockfish/releases/download/sf_16.1/stockfish-ubuntu-x86-64-avx2.tar",
             "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar",
         ]
         print("[diag] streaming engine download (no temp files)", flush=True)
