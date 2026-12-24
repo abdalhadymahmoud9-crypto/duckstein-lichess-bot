@@ -208,7 +208,7 @@ class Game(threading.Thread):
         try:
             if path and os.path.exists(path):
                 self.engine = chess.engine.SimpleEngine.popen_uci(path)
-                self.engine.configure({"Threads": 1, "Hash": 8, "Use NNUE": False})
+                self.engine.configure({"Threads": 1, "Hash": 32})
                 print(f"[bot] local engine up: {path}", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] local engine unavailable, using cloud-eval: {e}", flush=True)
