@@ -105,7 +105,8 @@ def load_state():
     except Exception:
         s = {}
     if s.get("date") != today():
-        s = {"date": today(), "sent": {}, "seen": [], "wins": 0, "losses": 0, "draws": 0, "streak": 0}
+        s = {"date": today(), "sent": {}, "seen": [], "wins": 0, "losses": 0, "draws": 0,
+             "streak": 0, "attempts": 0}
     return s
 
 
@@ -272,9 +273,13 @@ def main():
                 log("[auto] matchmaker paused (test game only); not challenging anyone")
                 time.sleep(300)
                 continue
-            total = sum(state["sent"].values())
+            # Count real challenges only. The per-opponent penalty numbers are
+            # not a budget: a handful of "100 games played today" answers (each
+            # stored as MAX_PER_DAY) used to add up past this limit and put the
+            # matchmaker to sleep for the rest of the day.
+            total = state.get("attempts", 0)
             if total >= MAX_PER_DAY * len(OPPONENTS):
-                log("[auto] daily budget done, sleeping")
+                log(f"[auto] daily attempt budget done ({total}), sleeping")
                 time.sleep(600)
                 continue
             try:
@@ -312,6 +317,7 @@ def main():
             log(f"[auto] challenge {target} -> {r.status_code} {r.text[:120]}")
             if r.status_code in (200, 201):
                 TEST_ONCE[0] = True
+                state["attempts"] = state.get("attempts", 0) + 1
                 state["sent"][target] = state["sent"].get(target, 0) + 1
                 save_state(state)
                 # RaspFish and ResoluteBot often accept two to three minutes
