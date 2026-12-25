@@ -307,6 +307,10 @@ def main():
                 log(f"[auto] daily attempt budget done ({total}), sleeping")
                 time.sleep(600)
                 continue
+            if state.get("hold"):
+                log("[auto] matchmaker on hold after a Lichess warning: not challenging (incoming challenges still accepted)")
+                time.sleep(600)
+                continue
             try:
                 _r = requests.get(BASE + "/api/bot/online", headers={"Accept": "application/x-ndjson"}, timeout=20)
                 _bots = []
@@ -342,7 +346,7 @@ def main():
                     pool = _free
             # At most one challenge a minute, so a fast-failing loop cannot
             # turn into a burst that gets the bot rate-limited.
-            _gap = 60 - (time.time() - _last_challenge[0])
+            _gap = 120 - (time.time() - _last_challenge[0])
             if _gap > 0:
                 time.sleep(_gap)
             target = min(pool, key=lambda o: state["sent"].get(o, 0))
@@ -378,12 +382,33 @@ def main():
                             log(f"[auto] cancel err {_ce}")
                     state["sent"][target] = state["sent"].get(target, 0) + 8
                     save_state(state)
+            elif r.status_code in (401, 403):
+                # Anything about auth or permission means stop and let a human
+                # look; never keep retrying against a warning.
+                state["hold"] = True
+                save_state(state)
+                PAUSED[0] = True
+                log(f"[auto] Lichess answered {r.status_code}: matchmaker STOPPED, needs a human. {r.text[:160]}")
+                time.sleep(600)
             elif r.status_code == 429:
-                # Lichess rate-limits challenge creation. Hammering it is how
-                # an account gets flagged, so back off for a while and leave
-                # the opponent's counter alone - this was not their answer.
-                log("[auto] challenge rate limited (429): backing off 15 minutes")
-                time.sleep(900)
+                # Rate limits are the first step towards a ban, so climb a
+                # ladder instead of retrying: 15 minutes, then an hour, then
+                # stop and wait for a human.
+                _now = time.time()
+                _rl = [t for t in state.get("rl", []) if _now - t < 3600]
+                _rl.append(_now)
+                state["rl"] = _rl
+                if len(_rl) >= 3:
+                    state["hold"] = True
+                    save_state(state)
+                    PAUSED[0] = True
+                    log(f"[auto] {len(_rl)} rate limits (429) within an hour: matchmaker STOPPED, not retrying until a human says so")
+                    time.sleep(600)
+                else:
+                    save_state(state)
+                    _wait = 900 if len(_rl) == 1 else 3600
+                    log(f"[auto] rate limited (429) #{len(_rl)} this hour: backing off {_wait // 60} minutes")
+                    time.sleep(_wait)
             else:
                 state["sent"][target] = MAX_PER_DAY
                 save_state(state)
