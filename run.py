@@ -136,12 +136,16 @@ def playing():
 
 
 def bot_status():
-    """What the bot process says it is doing (see bot.py /status)."""
-    try:
-        _p = os.environ.get("PORT", "8080")
-        return requests.get(f"http://127.0.0.1:{_p}/status", timeout=5).json()
-    except Exception:
-        return {}
+    """What the bot process says it is doing (bot.py writes the file)."""
+    for _p in (os.environ.get("BOT_STATUS_FILE"), "/tmp/duck_status.json"):
+        if not _p:
+            continue
+        try:
+            with open(_p) as _f:
+                return json.load(_f)
+        except Exception:
+            pass
+    return {}
 
 
 def bot_stalled():
