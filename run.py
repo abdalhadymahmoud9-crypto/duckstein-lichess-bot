@@ -120,6 +120,7 @@ def save_state(s):
 
 
 _ignored = set()
+_last_challenge = [0.0]
 PAUSED = [False]
 TEST_ONCE = [False]
 
@@ -339,9 +340,15 @@ def main():
                 _free = [p for p in pool if p.lower() in _idle]
                 if _free:
                     pool = _free
+            # At most one challenge a minute, so a fast-failing loop cannot
+            # turn into a burst that gets the bot rate-limited.
+            _gap = 60 - (time.time() - _last_challenge[0])
+            if _gap > 0:
+                time.sleep(_gap)
             target = min(pool, key=lambda o: state["sent"].get(o, 0))
             payload = {"rated": True, "clock": {"limit": LIMIT, "increment": INC},
                        "color": "random", "variant": "standard"}
+            _last_challenge[0] = time.time()
             r = requests.post(BASE + f"/api/challenge/{target}", headers=HEAD, json=payload, timeout=25)
             log(f"[auto] challenge {target} -> {r.status_code} {r.text[:120]}")
             if r.status_code in (200, 201):
@@ -371,6 +378,12 @@ def main():
                             log(f"[auto] cancel err {_ce}")
                     state["sent"][target] = state["sent"].get(target, 0) + 8
                     save_state(state)
+            elif r.status_code == 429:
+                # Lichess rate-limits challenge creation. Hammering it is how
+                # an account gets flagged, so back off for a while and leave
+                # the opponent's counter alone - this was not their answer.
+                log("[auto] challenge rate limited (429): backing off 15 minutes")
+                time.sleep(900)
             else:
                 state["sent"][target] = MAX_PER_DAY
                 save_state(state)
