@@ -125,10 +125,39 @@ TEST_ONCE = [False]
 def playing():
     try:
         r = requests.get(BASE + "/api/account/playing", headers=HEAD, timeout=20).json()
-        return [g for g in r.get("nowPlaying", []) if g.get("gameId") not in _ignored]
+        # Only games that actually started. A challenge still waiting to be
+        # accepted also shows up here with status "created", and counting it
+        # as a running game made the stall check pause the matchmaker.
+        return [g for g in r.get("nowPlaying", [])
+                if g.get("gameId") not in _ignored and g.get("status") == "started"]
     except Exception as e:
         log(f"[auto] playing err {e}")
         return []
+
+
+def bot_status():
+    """What the bot process says it is doing (see bot.py /status)."""
+    try:
+        _p = os.environ.get("PORT", "8080")
+        return requests.get(f"http://127.0.0.1:{_p}/status", timeout=5).json()
+    except Exception:
+        return {}
+
+
+def bot_stalled():
+    """True only if it is our turn and no move has gone out for 150s.
+
+    A long game is not a stall; the old check paused the matchmaker on any
+    game older than 150 seconds, which is most of them.
+    """
+    s = bot_status()
+    if not s.get("my_turn"):
+        return False
+    try:
+        _since = float(s.get("turn_since") or 0)
+    except Exception:
+        return False
+    return _since > 0 and (time.time() - _since) > 150
 
 
 def my_rating():
@@ -222,12 +251,9 @@ def main():
                     if _m > 150 and not PAUSED[0]:
                         PAUSED[0] = True
                         log(f"[auto] memory {_m:.1f} MB over 150 MB limit: matchmaker PAUSED")
-                gid = (now_playing[0] or {}).get("gameId")
-                if gid not in _seen_gid:
-                    _seen_gid = {gid: time.time()}
-                elif time.time() - _seen_gid[gid] > 150:
+                if bot_stalled():
                     if not PAUSED[0]:
-                        log(f"[auto] game {gid} stuck >150s: matchmaker PAUSED, no resign - waiting for the bot to move or the clock to run out")
+                        log("[auto] bot has not moved on its own turn for >150s: matchmaker PAUSED, no resign - letting the clock run out")
                     PAUSED[0] = True
                 time.sleep(15)
                 continue
@@ -287,6 +313,16 @@ def main():
                         break
                 else:
                     log(f"[auto] {target} did not start; trying next")
+                    try:
+                        _cid = r.json().get("id")
+                    except Exception:
+                        _cid = None
+                    if _cid:
+                        try:
+                            _c = requests.post(BASE + f"/api/challenge/{_cid}/cancel", headers=HEAD, timeout=20)
+                            log(f"[auto] cancel challenge {_cid} -> {_c.status_code}")
+                        except Exception as _ce:
+                            log(f"[auto] cancel err {_ce}")
                     state["sent"][target] = state["sent"].get(target, 0) + 8
                     save_state(state)
             else:
