@@ -105,7 +105,7 @@ def load_state():
     except Exception:
         s = {}
     if s.get("date") != today():
-        s = {"date": today(), "sent": {}, "seen": [], "wins": 0, "losses": 0, "draws": 0}
+        s = {"date": today(), "sent": {}, "seen": [], "wins": 0, "losses": 0, "draws": 0, "streak": 0}
     return s
 
 
@@ -204,7 +204,10 @@ def collect_results(state):
                 res = "loss"
                 state["losses"] += 1
             diff = (players.get("white" if me_white else "black") or {}).get("ratingDiff")
-            log(f"[game] {gid} vs {opp} {'white' if me_white else 'black'} {res} {g.get('status')} ratingDiff={diff}")
+            # Streak of losses in a row: a run of them with the same status is
+            # the signal that the bot is broken, not that the engine is weak.
+            state["streak"] = state.get("streak", 0) + 1 if res == "loss" else 0
+            log(f"[game] {gid} vs {opp} {'white' if me_white else 'black'} {res} {g.get('status')} ratingDiff={diff} lossStreak={state['streak']}")
         state["seen"] = state["seen"][-200:]
     except Exception as e:
         log(f"[auto] results err {e}")
