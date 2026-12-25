@@ -85,6 +85,9 @@ LIMIT, INC = 300, 0          # 5+0 (bots accept 300+0)
 # The only bot that has answered 429 so far. A 429 from anyone else means the
 # limit is on our account, not on that opponent, so it stops the matchmaker.
 KNOWN_RATE_LIMITED = {"raspfish"}
+# RaspFish refused four challenges in a row (429) and started nothing, so it is
+# off the list for good; there are plenty of bots that do accept.
+BLOCKED = {"raspfish"}
 MAX_PER_DAY = 90             # stay under Lichess's 100/day/pair cap
 THINK = os.environ.get("MOVE_TIME", "1.2")
 
@@ -340,9 +343,11 @@ def main():
                 _bots = []
             _low = {o.lower() for o in OPPONENTS}
             _extra = [b for b in _bots if b.lower() not in _low]
-            pool = [o for o in OPPONENTS if state["sent"].get(o, 0) < MAX_PER_DAY]
+            pool = [o for o in OPPONENTS
+                    if o.lower() not in BLOCKED and state["sent"].get(o, 0) < MAX_PER_DAY]
             random.shuffle(_extra)
-            pool += [b for b in _extra if state["sent"].get(b, 0) < 2]
+            pool += [b for b in _extra
+                     if b.lower() not in BLOCKED and state["sent"].get(b, 0) < 2]
             if not pool:
                 log("[auto] no opponent with capacity, sleeping")
                 time.sleep(300)
