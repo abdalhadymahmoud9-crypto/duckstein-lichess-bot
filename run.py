@@ -314,12 +314,16 @@ def main():
                 TEST_ONCE[0] = True
                 state["sent"][target] = state["sent"].get(target, 0) + 1
                 save_state(state)
-                for _ in range(25):
+                # RaspFish and ResoluteBot often accept two to three minutes
+                # after the challenge, so give it four minutes before giving up
+                # and cancelling - otherwise the acceptance lands on a dead
+                # challenge and the game never starts.
+                for _ in range(60):
                     time.sleep(4)
                     if playing():
                         break
                 else:
-                    log(f"[auto] {target} did not start; trying next")
+                    log(f"[auto] {target} did not start in 240s; trying next")
                     try:
                         _cid = r.json().get("id")
                     except Exception:
