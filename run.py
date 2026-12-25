@@ -118,7 +118,7 @@ def save_state(s):
 
 
 _ignored = set()
-PAUSED = [True]
+PAUSED = [False]
 TEST_ONCE = [False]
 
 
@@ -219,6 +219,9 @@ def main():
                 _m = mem_mb()
                 if _m:
                     _mem_peak[0] = max(_mem_peak[0], _m)
+                    if _m > 150 and not PAUSED[0]:
+                        PAUSED[0] = True
+                        log(f"[auto] memory {_m:.1f} MB over 150 MB limit: matchmaker PAUSED")
                 gid = (now_playing[0] or {}).get("gameId")
                 if gid not in _seen_gid:
                     _seen_gid = {gid: time.time()}
