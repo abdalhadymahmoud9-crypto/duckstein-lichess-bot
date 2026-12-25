@@ -122,6 +122,11 @@ def save_state(s):
 _ignored = set()
 _last_challenge = [0.0]
 PAUSED = [False]
+_hold_logged = [False]
+# A hold flag next to the app: while it exists the matchmaker never
+# challenges. It survives restarts, so a rate limit or a warning cannot be
+# cleared by a deploy bouncing the process.
+HOLD_FLAG = os.path.join(HERE, "hold.flag")
 TEST_ONCE = [False]
 
 
@@ -307,8 +312,10 @@ def main():
                 log(f"[auto] daily attempt budget done ({total}), sleeping")
                 time.sleep(600)
                 continue
-            if state.get("hold"):
-                log("[auto] matchmaker on hold after a Lichess warning: not challenging (incoming challenges still accepted)")
+            if state.get("hold") or os.path.exists(HOLD_FLAG):
+                if not _hold_logged[0]:
+                    _hold_logged[0] = True
+                    log("[auto] matchmaker on hold (Lichess rate limit or warning): not challenging, incoming challenges still accepted")
                 time.sleep(600)
                 continue
             try:
