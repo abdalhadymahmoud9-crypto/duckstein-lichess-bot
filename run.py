@@ -24,29 +24,25 @@ ENGINE_OK = False
 try:
     import subprocess, tarfile
     if not os.path.exists("/tmp/stockfish"):
+        # Small engine on purpose: the free host caps us at 256 MB, and the
+        # 80 MB Stockfish 16/17 binaries plus their NNUE nets pushed the box
+        # into the OOM killer mid-game. Fairy-Stockfish 14 is 2.3 MB and can
+        # run with classic evaluation (Use NNUE off).
         _urls = [
-            "https://github.com/official-stockfish/Stockfish/releases/download/sf_16.1/stockfish-ubuntu-x86-64-avx2.tar",
-            "https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar",
+            "https://github.com/fairy-stockfish/Fairy-Stockfish/releases/download/fairy_sf_14/fairy-stockfish_x86-64",
+            "https://github.com/fairy-stockfish/Fairy-Stockfish/releases/download/fairy_sf_14/fairy-stockfish_x86-64-modern",
         ]
         print("[diag] streaming engine download (no temp files)", flush=True)
         for _url in _urls:
             try:
                 with requests.get(_url, stream=True, timeout=300) as _resp:
                     _resp.raise_for_status()
-                    with tarfile.open(fileobj=_resp.raw, mode="r|") as _t:
-                        for _m in _t:
-                            if _m.isfile() and os.path.basename(_m.name).startswith("stockfish-ubuntu"):
-                                _src = _t.extractfile(_m)
-                                with open("/tmp/stockfish", "wb") as _out:
-                                    while True:
-                                        _chunk = _src.read(1 << 20)
-                                        if not _chunk:
-                                            break
-                                        _out.write(_chunk)
-                                os.chmod("/tmp/stockfish", 0o755)
-                                break
-                if os.path.exists("/tmp/stockfish"):
-                    print("[diag] engine fetched:", _url.rsplit("/", 2)[-2], flush=True)
+                    with open("/tmp/stockfish", "wb") as _out:
+                        for _chunk in _resp.iter_content(1 << 20):
+                            _out.write(_chunk)
+                if os.path.getsize("/tmp/stockfish") > 100000:
+                    os.chmod("/tmp/stockfish", 0o755)
+                    print("[diag] engine fetched:", _url.rsplit("/", 1)[-1], os.path.getsize("/tmp/stockfish"), flush=True)
                     break
             except Exception as _de:
                 print("[diag] download failed:", _de, flush=True)
@@ -122,7 +118,8 @@ def save_state(s):
 
 
 _ignored = set()
-PAUSED = [False]
+PAUSED = [True]
+TEST_ONCE = [False]
 
 
 def playing():
@@ -187,6 +184,17 @@ def hourly():
     log(f"[rating] {bits}")
 
 
+def mem_mb():
+    for _p in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            with open(_p) as _f:
+                return int(_f.read().strip()) / 1048576.0
+        except Exception:
+            pass
+    return None
+
+
+_mem_peak = [0.0]
 _seen_gid = {}
 
 
@@ -208,6 +216,9 @@ def main():
                 last_hour = time.time()
             now_playing = playing()
             if now_playing:
+                _m = mem_mb()
+                if _m:
+                    _mem_peak[0] = max(_mem_peak[0], _m)
                 gid = (now_playing[0] or {}).get("gameId")
                 if gid not in _seen_gid:
                     _seen_gid = {gid: time.time()}
@@ -218,8 +229,11 @@ def main():
                 time.sleep(15)
                 continue
             _seen_gid = {}
-            if PAUSED[0]:
-                log("[auto] matchmaker is paused (a game stalled); not challenging anyone")
+            if _mem_peak[0]:
+                log(f"[auto] peak memory during last game: {_mem_peak[0]:.1f} MB")
+                _mem_peak[0] = 0.0
+            if PAUSED[0] and TEST_ONCE[0]:
+                log("[auto] matchmaker paused (test game only); not challenging anyone")
                 time.sleep(300)
                 continue
             total = sum(state["sent"].values())
@@ -261,6 +275,7 @@ def main():
             r = requests.post(BASE + f"/api/challenge/{target}", headers=HEAD, json=payload, timeout=25)
             log(f"[auto] challenge {target} -> {r.status_code} {r.text[:120]}")
             if r.status_code in (200, 201):
+                TEST_ONCE[0] = True
                 state["sent"][target] = state["sent"].get(target, 0) + 1
                 save_state(state)
                 for _ in range(25):
