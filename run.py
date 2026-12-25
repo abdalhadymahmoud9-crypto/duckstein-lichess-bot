@@ -345,9 +345,9 @@ def main():
             _extra = [b for b in _bots if b.lower() not in _low]
             pool = [o for o in OPPONENTS
                     if o.lower() not in BLOCKED and state["sent"].get(o, 0) < MAX_PER_DAY]
-            random.shuffle(_extra)
-            pool += [b for b in _extra
-                     if b.lower() not in BLOCKED and state["sent"].get(b, 0) < 2]
+            # No random bots from the online list: a long list of quick
+            # challenges is what tripped Lichess's rate limit at 05:31. The
+            # known bots below are enough, one an hour.
             if not pool:
                 log("[auto] no opponent with capacity, sleeping")
                 time.sleep(300)
