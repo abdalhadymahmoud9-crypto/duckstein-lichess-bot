@@ -424,6 +424,11 @@ def main():
                 _rl = [t for t in state.get("rl", []) if _now - t < 3600]
                 _rl.append(_now)
                 state["rl"] = _rl
+                # A refused opponent counts as tried for today: no point poking
+                # the same bot again before tomorrow.
+                if not isinstance(state.get("challenged"), dict):
+                    state["challenged"] = {}
+                state["challenged"][target] = today()
                 if target.lower() not in KNOWN_RATE_LIMITED:
                     # A refusal from a fresh opponent is about our account,
                     # not about that bot: stop everything and wait for a human.
