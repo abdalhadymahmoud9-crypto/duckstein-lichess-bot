@@ -165,6 +165,29 @@ def bot_stalled():
     return _since > 0 and (time.time() - _since) > 150
 
 
+def idle_bots(names):
+    """Names from this list that are online and not in a game right now.
+
+    Challenging a bot that is already playing just wastes four minutes and a
+    try, so ask Lichess which of them are free before picking one.
+    """
+    out = set()
+    try:
+        for i in range(0, len(names), 100):
+            chunk = names[i:i + 100]
+            r = requests.get(BASE + "/api/users/status", params={"ids": ",".join(chunk)},
+                             headers=HEAD, timeout=20)
+            for row in r.json():
+                if row.get("online") and not row.get("playing"):
+                    _n = row.get("name") or row.get("id") or ""
+                    if _n:
+                        out.add(_n.lower())
+    except Exception as e:
+        log(f"[auto] status err {e}")
+        return None
+    return out
+
+
 def my_rating():
     try:
         me = requests.get(BASE + "/api/account", headers=HEAD, timeout=20).json()
@@ -310,6 +333,11 @@ def main():
                 log("[auto] every opponent at cap, sleeping")
                 time.sleep(600)
                 continue
+            _idle = idle_bots(pool[:300])
+            if _idle:
+                _free = [p for p in pool if p.lower() in _idle]
+                if _free:
+                    pool = _free
             target = min(pool, key=lambda o: state["sent"].get(o, 0))
             payload = {"rated": True, "clock": {"limit": LIMIT, "increment": INC},
                        "color": "random", "variant": "standard"}
