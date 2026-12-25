@@ -31,6 +31,17 @@ ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "0"))
 # game that is simply taking a while.
 STATUS = {"game": None, "status": None, "plies": 0, "my_turn": False,
           "turn_since": 0.0, "last_move_at": 0.0, "updated_at": 0.0}
+# The free host gives the bot no port to listen on, so run.py reads this file
+# instead of asking the process over HTTP.
+STATUS_FILE = os.environ.get("BOT_STATUS_FILE", "/tmp/duck_status.json")
+
+
+def write_status():
+    try:
+        with open(STATUS_FILE, "w") as _f:
+            json.dump(STATUS, _f)
+    except Exception:
+        pass
 
 QUACKS_OPEN = [
     "Duckstein online. I'll say why I move while I move. Watch the board, not me.",
@@ -317,6 +328,7 @@ class Game(threading.Thread):
             STATUS["turn_since"] = 0.0
         STATUS.update(game=self.game_id, status=status, plies=self.ply,
                       my_turn=_mine, updated_at=_now)
+        write_status()
 
         if status != "started":
             if status in ("resign", "mate", "outoftime", "draw", "stalemate", "timeout", "aborted"):
@@ -347,6 +359,7 @@ class Game(threading.Thread):
             r = post(f"/api/bot/game/{self.game_id}/move/{move.uci()}")
             if r is not None and r.status_code == 200:
                 STATUS["last_move_at"] = time.time()
+                write_status()
                 self.maybe_say(line, force=(self.ply < 2))
             else:
                 print(f"[warn] move rejected {move.uci()}", flush=True)
