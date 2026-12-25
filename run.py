@@ -122,6 +122,7 @@ def save_state(s):
 
 
 _ignored = set()
+PAUSED = [False]
 
 
 def playing():
@@ -211,16 +212,16 @@ def main():
                 if gid not in _seen_gid:
                     _seen_gid = {gid: time.time()}
                 elif time.time() - _seen_gid[gid] > 150:
-                    _ignored.add(gid)
-                    log(f"[auto] game {gid} stuck >150s, resigning and ignoring")
-                    try:
-                        requests.post(BASE + f"/api/bot/game/{gid}/resign", headers=HEAD, timeout=20)
-                    except Exception as e:
-                        log(f"[auto] resign err {e}")
-                    _seen_gid = {}
+                    if not PAUSED[0]:
+                        log(f"[auto] game {gid} stuck >150s: matchmaker PAUSED, no resign - waiting for the bot to move or the clock to run out")
+                    PAUSED[0] = True
                 time.sleep(15)
                 continue
             _seen_gid = {}
+            if PAUSED[0]:
+                log("[auto] matchmaker is paused (a game stalled); not challenging anyone")
+                time.sleep(300)
+                continue
             total = sum(state["sent"].values())
             if total >= MAX_PER_DAY * len(OPPONENTS):
                 log("[auto] daily budget done, sleeping")
