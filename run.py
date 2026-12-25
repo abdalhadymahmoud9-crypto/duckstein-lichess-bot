@@ -69,7 +69,8 @@ TOKEN = os.environ["LICHESS_TOKEN"]
 BASE = "https://lichess.org"
 HEAD = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json"}
 ND = {"Authorization": "Bearer " + TOKEN, "Accept": "application/x-ndjson"}
-LOG = "/tmp/matchlog.txt"
+# Keep the log next to the app so it can be read from the panel's file browser.
+LOG = os.path.join(HERE, "matchlog.txt")
 STATE = "/tmp/autoplay_state.json"
 ME = "itsduckstein"
 
