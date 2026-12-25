@@ -82,6 +82,9 @@ OPPONENTS = [
     "Boris-Trapsky", "LeelaRogue",
 ]
 LIMIT, INC = 300, 0          # 5+0 (bots accept 300+0)
+# The only bot that has answered 429 so far. A 429 from anyone else means the
+# limit is on our account, not on that opponent, so it stops the matchmaker.
+KNOWN_RATE_LIMITED = {"raspfish"}
 MAX_PER_DAY = 90             # stay under Lichess's 100/day/pair cap
 THINK = os.environ.get("MOVE_TIME", "1.2")
 
@@ -355,7 +358,18 @@ def main():
                     pool = _free
             # At most one challenge a minute, so a fast-failing loop cannot
             # turn into a burst that gets the bot rate-limited.
-            _gap = 120 - (time.time() - _last_challenge[0])
+            # One challenge an hour, and never the same opponent twice in a
+            # day: Lichess refused three challenges in a row, all to the same
+            # bot, so the limit is probably per opponent.
+            _today = today()
+            _used_today = {k for k, d in (state.get("challenged") or {}).items() if d == _today}
+            _fresh = [o for o in pool if o not in _used_today]
+            if not _fresh:
+                log("[auto] every opponent already challenged today: waiting for incoming challenges")
+                time.sleep(1800)
+                continue
+            pool = _fresh
+            _gap = 3600 - (time.time() - _last_challenge[0])
             if _gap > 0:
                 time.sleep(_gap)
             target = min(pool, key=lambda o: state["sent"].get(o, 0))
@@ -368,6 +382,9 @@ def main():
                 TEST_ONCE[0] = True
                 state["attempts"] = state.get("attempts", 0) + 1
                 state["sent"][target] = state["sent"].get(target, 0) + 1
+                if not isinstance(state.get("challenged"), dict):
+                    state["challenged"] = {}
+                state["challenged"][target] = today()
                 save_state(state)
                 # RaspFish and ResoluteBot often accept two to three minutes
                 # after the challenge, so give it four minutes before giving up
@@ -407,17 +424,17 @@ def main():
                 _rl = [t for t in state.get("rl", []) if _now - t < 3600]
                 _rl.append(_now)
                 state["rl"] = _rl
-                if len(_rl) >= 3:
+                if target.lower() not in KNOWN_RATE_LIMITED:
+                    # A refusal from a fresh opponent is about our account,
+                    # not about that bot: stop everything and wait for a human.
                     state["hold"] = True
                     save_state(state)
                     PAUSED[0] = True
-                    log(f"[auto] {len(_rl)} rate limits (429) within an hour: matchmaker STOPPED, not retrying until a human says so")
-                    time.sleep(600)
+                    log(f"[auto] rate limited (429) by {target}, a different opponent: matchmaker STOPPED, needs a human")
                 else:
                     save_state(state)
-                    _wait = 900 if len(_rl) == 1 else 3600
-                    log(f"[auto] rate limited (429) #{len(_rl)} this hour: backing off {_wait // 60} minutes")
-                    time.sleep(_wait)
+                    log(f"[auto] rate limited (429) by {target} (#{len(_rl)} this hour): known opponent, waiting for the next hourly slot")
+                time.sleep(600)
             else:
                 state["sent"][target] = MAX_PER_DAY
                 save_state(state)
