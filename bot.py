@@ -26,6 +26,12 @@ MOVE_TIME = float(os.environ.get("MOVE_TIME", "1.2"))
 THINK_TIMEOUT = float(os.environ.get("THINK_TIMEOUT", "20"))
 ENGINE_DEPTH = int(os.environ.get("ENGINE_DEPTH", "0"))
 
+# Live view of the game the bot is playing, read by run.py over the health
+# port. run.py uses it to tell a real stall (our turn, no move sent) from a
+# game that is simply taking a while.
+STATUS = {"game": None, "status": None, "plies": 0, "my_turn": False,
+          "turn_since": 0.0, "last_move_at": 0.0, "updated_at": 0.0}
+
 QUACKS_OPEN = [
     "Duckstein online. I'll say why I move while I move. Watch the board, not me.",
     "Quack. I'm a duck, I'm a bot, and I'm going to explain every move. Try to keep up.",
@@ -302,6 +308,16 @@ class Game(threading.Thread):
                 self.board.push_uci(mv)
         self.ply = st.get("moves", "").count(" ") + (1 if st.get("moves") else 0)
 
+        _now = time.time()
+        _mine = bool(status == "started" and self.my_color is not None
+                     and self.board.turn == self.my_color)
+        if _mine and not STATUS.get("my_turn"):
+            STATUS["turn_since"] = _now
+        if not _mine:
+            STATUS["turn_since"] = 0.0
+        STATUS.update(game=self.game_id, status=status, plies=self.ply,
+                      my_turn=_mine, updated_at=_now)
+
         if status != "started":
             if status in ("resign", "mate", "outoftime", "draw", "stalemate", "timeout", "aborted"):
                 say(self.game_id, random.choice(QUACKS_LOSE) if status in ("resign", "mate", "outoftime", "timeout") else "Draw. Fair enough.")
@@ -330,6 +346,7 @@ class Game(threading.Thread):
             line = explain(san_board, move, info, cp, self.ply)
             r = post(f"/api/bot/game/{self.game_id}/move/{move.uci()}")
             if r is not None and r.status_code == 200:
+                STATUS["last_move_at"] = time.time()
                 self.maybe_say(line, force=(self.ply < 2))
             else:
                 print(f"[warn] move rejected {move.uci()}", flush=True)
@@ -400,6 +417,14 @@ def health_server():
 
     class H(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
+            if self.path.startswith("/status"):
+                _body = json.dumps(STATUS).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(_body)))
+                self.end_headers()
+                self.wfile.write(_body)
+                return
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"quack")
