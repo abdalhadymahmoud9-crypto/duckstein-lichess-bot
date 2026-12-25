@@ -71,7 +71,9 @@ HEAD = {"Authorization": "Bearer " + TOKEN, "Accept": "application/json"}
 ND = {"Authorization": "Bearer " + TOKEN, "Accept": "application/x-ndjson"}
 # Keep the log next to the app so it can be read from the panel's file browser.
 LOG = os.path.join(HERE, "matchlog.txt")
-STATE = "/tmp/autoplay_state.json"
+# Keep the state next to the app too, so the rate-limit history and a hold
+# survive a deploy bouncing the process.
+STATE = os.path.join(HERE, "autoplay_state.json")
 ME = "itsduckstein"
 
 OPPONENTS = [
